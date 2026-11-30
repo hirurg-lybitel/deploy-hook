@@ -33,6 +33,7 @@ fi
 # ==== COPY ENVIRONMENT FILE ====
 echo "⚙️ Copying environment file (.env.prod.local) to project directory..."
 cp "$ENV_FILE" "$PROJECT_DIR/.env.prod.local"
+chmod 600 "$PROJECT_DIR/.env.prod.local"
 ENV_CENTRAL_FILE="$SCRIPT_DIR/envs/naytron/.env.central"
 if [ -f "$ENV_CENTRAL_FILE" ]; then
   echo "⚙️ Appending central-only env (.env.central) for naytron instance..."

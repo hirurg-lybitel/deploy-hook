@@ -2,6 +2,7 @@ require('dotenv').config();
 const express = require('express');
 const bodyParser = require('body-parser');
 const crypto = require('node:crypto');
+const { handleClientCleanup } = require('./client-cleanup');
 const { spawn, exec } = require('node:child_process');
 
 /* SECRET - секретный ключ для подписи вебхуков */
@@ -24,6 +25,7 @@ function buildEnvForDeploy({ deployType, domain, port, dbHost, dbPort, seedApiKe
   // Не даём наследоваться служебным переменным,
   // которые должны устанавливаться только централизованно
   delete baseEnv.PORT;
+  delete baseEnv.DEPLOY_HOOK_CLEANUP_SECRET;
   delete baseEnv.PM2_PUBLIC_KEY;
   delete baseEnv.PM2_SECRET_KEY;
   delete baseEnv.KEYMETRICS_PUBLIC;
@@ -70,6 +72,7 @@ function buildEnvForDeploy({ deployType, domain, port, dbHost, dbPort, seedApiKe
 }
 
 const app = express();
+app.post('/webhook/client-cleanup', bodyParser.raw({ type: 'application/json', inflate: false }), handleClientCleanup);
 app.use(bodyParser.raw({ type: 'application/json' }));
 app.use(bodyParser.json({ verify: verifySignature }));
 

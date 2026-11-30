@@ -20,6 +20,15 @@ DB_DEPLOY_SCRIPT="docker:db:run"
 echo "📦 Starting client deployment: $(date)"
 echo "📁 Target repository directory: $PROJECT_DIR"
 
+[[ "$DOMAIN" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
+exec 8>"$WORKTREES_DIR/.naytron-deploy-$DOMAIN.lock"
+flock --exclusive 8
+
+if [[ -e "$WORKTREES_DIR/.naytron-retired-$DOMAIN" ]]; then
+  echo "Client deployment skipped for retired domain $DOMAIN"
+  exit 0
+fi
+
 # ==== ENSURE BASE REPO EXISTS ====
 if [ ! -d "$REPO_DIR/.git" ]; then
   echo "📁 Base repository not found. Cloning..."
