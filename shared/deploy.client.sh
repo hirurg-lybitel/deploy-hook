@@ -83,6 +83,13 @@ export SECRETS_PATH
 
 # ==== RUN DB BUILD SCRIPT ====
 echo "🚀 Building DB container for $DOMAIN with $DB_BUILD_SCRIPT"
+# Beltel MongoDB data volumes have been migrated to MongoDB 9.0.
+# Older application revisions still ship a floating MongoDB 8 Dockerfile.
+case "$(head -n 1 deploy/mongodbDockerfile)" in
+  'FROM mongo:8') sed -i '1cFROM mongo:9.0.8' deploy/mongodbDockerfile ;;
+  'FROM mongo:9.0.8') ;;
+  *) echo 'Review the MongoDB base version before deploying against the upgraded Beltel volumes.' >&2; exit 1 ;;
+esac
 pnpm "$DB_BUILD_SCRIPT"
 
 # ==== RUN DB DEPLOY SCRIPT ====
