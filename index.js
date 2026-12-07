@@ -179,7 +179,8 @@ app.post('/webhook', (req, res) => {
             'X-GitHub-Delivery': req.get('X-GitHub-Delivery'),
           };
 
-          const rawBody = JSON.stringify(payload);
+          // Forward the exact bytes covered by the incoming signature.
+          const rawBody = req.body;
 
           const response = await fetchWithRetry(`${NAYTRON_ORIGIN}/api/deploy/webhook`, {
             method: 'POST',

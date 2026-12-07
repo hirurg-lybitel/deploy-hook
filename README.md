@@ -183,6 +183,7 @@ Deploy scripts clone [`naytron-org/naytron`](https://github.com/naytron-org/nayt
 - **Branch**: `main` (merged into client-specific branches)
 - **Package manager**: `pnpm`
 - **Environment**: Copies `shared/envs/naytron/.env.prod.local`; writes `PORT`, `DB_HOST`, `DB_PORT` from the webhook payload into `.env.workspace` so compose uses per-workspace values (see `shared/envs/naytron/.env.workspace.example`).
+- Before starting the client server, the hook provisions a dedicated account in the workspace MongoDB replica set and writes `STANDALONE_HOSTED_MONGODB_URI` into that workspace's private runtime environment. Each workspace uses its own MongoDB address and password. The deployment account's state directory is `$XDG_STATE_HOME/naytron/hosted-mongodb/<domain>/`, with `~/.local/state` as the default state root. Back up this directory with the corresponding MongoDB volume so redeploys and restores reuse the same password.
 - **Special**: Uses **git worktree** for multi-tenant deployments
   - Base repo cloned to `repos/naytron-server`
   - Each domain gets its own worktree in `worktrees/<domain>`

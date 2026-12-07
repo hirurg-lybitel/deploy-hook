@@ -102,6 +102,7 @@ pnpm "$DB_BUILD_SCRIPT"
 
 # ==== RUN DEPLOY SCRIPT ====
 echo "🚀 Deploying UI container for $DOMAIN with $DB_DEPLOY_SCRIPT"
+node "$SCRIPT_DIR/hosted-mongodb.cjs" "$PROJECT_DIR/.env.workspace"
 pnpm "$DEPLOY_SCRIPT"
 
 # ==== DEPLOYMENT COMPLETE ====
