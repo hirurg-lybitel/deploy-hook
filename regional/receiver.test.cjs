@@ -1,0 +1,77 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {createHmac} = require('node:crypto');
+const {once} = require('node:events');
+const http = require('node:http');
+const {createHandlers} = require('./receiver.cjs');
+
+async function serve(t, handler) {
+  const server = http.createServer(handler).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.closeAllConnections(); return new Promise(resolve => server.close(resolve)); });
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+function post(base, route, body, key, headers = {}) {
+  return fetch(base + route, {method: 'POST', headers: {
+    'Content-Type': 'application/json', 'X-Hub-Signature-256': 'sha256=' + createHmac('sha256', key).update(body).digest('hex'),
+    ...headers,
+  }, body});
+}
+
+for (const privateSocket of [true, false]) {
+  test(privateSocket ? 'Private socket and release' : 'Single listener with legacy dispatch', {timeout: 10000}, async t => {
+    const calls = [];
+    let forwarded;
+    const callback = new Promise(resolve => { forwarded = resolve; });
+    const centralOrigin = await serve(t, async (req, res) => {
+      if (req.url === '/api/health') return res.end('ok');
+      assert.equal(req.url, '/api/deploy/webhook');
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      forwarded([Buffer.concat(chunks).toString(), req.headers]);
+      res.end('{}');
+    });
+    const keys = {client: 'test-client', cleanup: 'test-cleanup', push: 'test-push', routes: 'test-routes'};
+    const {publicApp, privateApp} = createHandlers({
+      privateSocket, keys, centralOrigin, deployCentral: async sha => calls.push(sha),
+      legacyTypes: ['crm'], legacyApp: privateSocket ? undefined : (req, res) => res.status(200).json({legacy: true}),
+      workspace: {
+        deploy: async (bytes, data) => { if (data.env.domain === 'failed') throw Error(); calls.push(bytes.toString()); },
+        cleanup: (req, res) => res.json({releaseAddress: true}),
+        routes: privateSocket ? async msg => [200, msg] : undefined,
+      },
+    });
+    const publicURL = await serve(t, publicApp);
+    const privateURL = await serve(t, privateApp);
+    const workspaceURL = privateSocket ? privateURL : publicURL;
+    const client = '/webhook?type=client';
+    const body = JSON.stringify({gitBranch: 'master', env: {domain: 'example'}});
+    assert.equal((await post(privateSocket ? publicURL : privateURL, client, body, keys.client)).status, 404);
+    assert.equal((await post(workspaceURL, client, body, keys.push)).status, 401);
+    assert.equal((await post(workspaceURL, client, body, keys.client)).status, 202);
+    assert.deepEqual(calls.splice(0), [body]);
+    assert.equal((await post(workspaceURL, client, body.replace('example', 'failed'), keys.client)).status, 503);
+    assert.equal((await post(workspaceURL, '/webhook/client-cleanup', '{}', keys.client)).status, 401);
+    assert.deepEqual(await (await post(workspaceURL, '/webhook/client-cleanup', '{}', keys.cleanup)).json(), {releaseAddress: true});
+    assert.equal((await fetch(publicURL + '/api/hosts', {headers: {Authorization: 'Bearer ' + keys.routes}})).status, 404);
+    if (privateSocket) {
+      assert.equal((await fetch(privateURL + '/api/hosts')).status, 401);
+      assert.deepEqual(await (await fetch(privateURL + '/api/hosts', {headers: {Authorization: 'Bearer ' + keys.routes}})).json(), {action: 'list'});
+    } else {
+      assert.deepEqual(await (await post(publicURL, '/webhook?type=crm', '{}', 'legacy')).json(), {legacy: true});
+    }
+    const sha = 'a'.repeat(40);
+    const raw = JSON.stringify({ref: 'refs/heads/master', after: sha, message: 'изменение'}, null, 2) + '\n';
+    const headers = {'X-GitHub-Event': 'push', 'X-GitHub-Delivery': 'test-delivery'};
+    assert.equal((await post(publicURL, '/webhook?type=naytron', raw, keys.client, headers)).status, 401);
+    assert.deepEqual(await (await post(publicURL, '/webhook?type=naytron', raw.replace('master', 'else'), keys.push, headers)).json(), {ignored: true});
+    assert.equal((await post(publicURL, '/webhook?type=naytron', raw, keys.push, headers)).status, 202);
+    const [bytes, originalHeaders] = await callback;
+    assert.deepEqual(calls, [sha]);
+    assert.equal(bytes, raw);
+    assert.equal(originalHeaders['x-github-delivery'], 'test-delivery');
+    assert.equal(originalHeaders['x-hub-signature-256'], 'sha256=' + createHmac('sha256', keys.push).update(raw).digest('hex'));
+  });
+}

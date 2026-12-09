@@ -1,3 +1,10 @@
+if (process.env.DEPLOY_HOOK_PROFILE) {
+  require('./regional/start.cjs').start(process.env.DEPLOY_HOOK_PROFILE).catch(error => {
+    console.error('Cannot start deploy-hook:', error.message);
+    process.exit(1);
+  });
+  return;
+}
 require('dotenv').config();
 const express = require('express');
 const bodyParser = require('body-parser');

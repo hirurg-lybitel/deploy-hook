@@ -1,0 +1,70 @@
+'use strict';
+
+// Regional GitHub receiver based on Naytron deploy-hook 372e2e3 (see LICENSE).
+const express = require('express');
+const {setTimeout: delay} = require('node:timers/promises');
+const {workspaceRouter, signed} = require('./workspaces.cjs');
+
+async function retry(url, options, attempts, wait) {
+  for (let n = 1; n <= attempts; n++) {
+    try {
+      const response = await fetch(url, {...options, signal: AbortSignal.timeout(30_000)});
+      if (![502, 503, 504].includes(response.status) || n === attempts) return response;
+      await response.body?.cancel();
+    } catch (error) {
+      if (n === attempts) throw error;
+    }
+    await delay(wait);
+    wait = Math.min(wait * 2, 15_000);
+  }
+}
+
+async function release(config, sha, raw, headers) {
+  await config.deployCentral(sha);
+  const health = await retry(new URL('/api/health', config.centralOrigin), {method: 'GET'}, 30, 5000);
+  if (!health.ok) throw new Error('Regional central health check failed');
+  await health.body?.cancel();
+  const callback = await retry(new URL('/api/deploy/webhook', config.centralOrigin), {
+    method: 'POST', headers, body: raw,
+  }, 3, 1000);
+  if (!callback.ok) throw new Error('Regional workspace update callback failed');
+  await callback.body?.cancel();
+}
+
+function createHandlers(config) {
+  const publicApp = express();
+  const privateApp = express();
+  const workspace = workspaceRouter(config.workspace, config.keys);
+  if (config.privateSocket) privateApp.use(workspace);
+  else publicApp.use(workspace);
+
+  if (config.legacyApp) {
+    publicApp.use((req, res, next) => {
+      if (req.method === 'POST' && req.path === '/webhook' && config.legacyTypes.includes(req.query.type)) {
+        return config.legacyApp(req, res, next);
+      }
+      next();
+    });
+  }
+  publicApp.post('/webhook', (req, res, next) => req.query.type === 'naytron' ? next() : res.sendStatus(404),
+    express.raw({type: 'application/json', inflate: false, limit: '1mb'}), (req, res) => {
+      const signature = req.get('X-Hub-Signature-256');
+      if (!signed(req.body, signature, config.keys.push)) return res.sendStatus(401);
+      let payload;
+      try { payload = JSON.parse(req.body.toString('utf8')); } catch { return res.sendStatus(400); }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return res.sendStatus(400);
+      if (req.get('X-GitHub-Event') !== 'push' || payload.ref !== 'refs/heads/master' || payload.deleted) return res.json({ignored: true});
+      if (typeof payload.after !== 'string' || !/^(?!0{40}$)[a-f0-9]{40}$/.test(payload.after)) return res.sendStatus(400);
+      const delivery = req.get('X-GitHub-Delivery');
+      const headers = {'Content-Type': 'application/json', 'X-Hub-Signature-256': signature, 'X-GitHub-Event': 'push'};
+      if (delivery) headers['X-GitHub-Delivery'] = delivery;
+      release(config, payload.after, req.body, headers).then(
+        () => console.info('Regional push forwarded', payload.after),
+        error => console.error('Regional push failed', payload.after, error.message),
+      );
+      res.status(202).json({received: true});
+    });
+  return {publicApp, privateApp};
+}
+
+module.exports = {createHandlers};
