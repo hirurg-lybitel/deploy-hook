@@ -39,7 +39,7 @@ function workspaceRouter(adapter, keys) {
     if (!signed(req.body, req.get('X-Hub-Signature-256'), keys.client)) return [401, {}];
     const payload = jsonBody(req);
     if (!payload) return [400, {}];
-    if (payload.gitBranch !== 'master') return [200, {ignored: true}];
+    if (!(adapter.branches || ['master']).includes(payload.gitBranch)) return [200, {ignored: true}];
     if (typeof payload.env?.domain !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(payload.env.domain)) return [400, {}];
     if (payload.gitCommitSha !== undefined && (typeof payload.gitCommitSha !== 'string' || !/^(?!0{40}$)[a-f0-9]{40}$/.test(payload.gitCommitSha))) return [400, {}];
     await adapter.deploy(req.body, payload);

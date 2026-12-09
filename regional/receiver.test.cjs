@@ -40,6 +40,7 @@ for (const privateSocket of [true, false]) {
         privateSocket, keys, centralOrigin, deployCentral: async sha => calls.push(sha),
         legacyTypes: ['crm'], legacyApp: privateSocket ? undefined : (req, res) => res.status(200).json({legacy: true}),
         workspace: {
+          branches: privateSocket ? ['master'] : ['main', 'master'],
           deploy: async (bytes, data) => { if (data.env.domain === 'failed') throw Error(); calls.push(bytes.toString()); },
           cleanup: (req, res) => res.json({releaseAddress: true}),
           routes: privateSocket ? async msg => [200, msg] : undefined,
@@ -54,6 +55,9 @@ for (const privateSocket of [true, false]) {
       assert.equal((await post(workspaceURL, client, body, keys.push)).status, 401);
       assert.equal((await post(workspaceURL, client, body, keys.client)).status, 202);
       assert.deepEqual(calls.splice(0), [body]);
+      const alternate = body.replace('master', 'main');
+      assert.equal((await post(workspaceURL, client, alternate, keys.client)).status, privateSocket ? 200 : 202);
+      assert.deepEqual(calls.splice(0), privateSocket ? [] : [alternate]);
       assert.equal((await post(workspaceURL, client, body.replace('example', 'failed'), keys.client)).status, 503);
       assert.equal((await post(workspaceURL, '/webhook/client-cleanup', '{}', keys.client)).status, 401);
       assert.deepEqual(await (await post(workspaceURL, '/webhook/client-cleanup', '{}', keys.cleanup)).json(), {releaseAddress: true});
