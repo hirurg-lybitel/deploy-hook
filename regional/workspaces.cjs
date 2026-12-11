@@ -24,7 +24,10 @@ function respond(run) {
     try {
       const [status, value] = await run(req);
       res.status(status).json(value);
-    } catch {
+    } catch (error) {
+      if (error?.code === 'host_capacity') {
+        return res.set('Retry-After', '60').status(503).json({code: 'host_capacity'});
+      }
       res.status(503).json({error: 'Regional workspace operation did not complete'});
     }
   };
@@ -42,8 +45,8 @@ function workspaceRouter(adapter, keys) {
     if (!(adapter.branches || ['master']).includes(payload.gitBranch)) return [200, {ignored: true}];
     if (typeof payload.env?.domain !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(payload.env.domain)) return [400, {}];
     if (payload.gitCommitSha !== undefined && (typeof payload.gitCommitSha !== 'string' || !/^(?!0{40}$)[a-f0-9]{40}$/.test(payload.gitCommitSha))) return [400, {}];
-    await adapter.deploy(req.body, payload);
-    return [202, {received: true}];
+    const outcome = await adapter.deploy(req.body, payload);
+    return [202, {received: true, ...(outcome && typeof outcome === 'object' ? outcome : {})}];
   }));
   router.post('/webhook/client-cleanup', raw, (req, res, next) => {
     if (!keys.cleanup) return res.status(503).json({version: 1, code: 'cleanupUnavailable'});

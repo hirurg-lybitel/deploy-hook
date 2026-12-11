@@ -32,6 +32,9 @@ async function release(config, sha, raw, headers) {
 }
 
 function createHandlers(config) {
+  const deliveries = config.deliveryDirectory && require('./delivery.cjs').deliveryWorker(
+    config.deliveryDirectory, (...args) => release(config, ...args), config.isCurrentMaster,
+  );
   const publicApp = express();
   const privateApp = express();
   const workspace = workspaceRouter(config.workspace, config.keys);
@@ -47,7 +50,7 @@ function createHandlers(config) {
     });
   }
   publicApp.post('/webhook', (req, res, next) => req.query.type === 'naytron' ? next() : res.sendStatus(404),
-    express.raw({type: 'application/json', inflate: false, limit: '1mb'}), (req, res) => {
+    express.raw({type: 'application/json', inflate: false, limit: '1mb'}), async (req, res) => {
       const signature = req.get('X-Hub-Signature-256');
       if (!signed(req.body, signature, config.keys.push)) return res.sendStatus(401);
       let payload;
@@ -58,6 +61,13 @@ function createHandlers(config) {
       const delivery = req.get('X-GitHub-Delivery');
       const headers = {'Content-Type': 'application/json', 'X-Hub-Signature-256': signature, 'X-GitHub-Event': 'push'};
       if (delivery) headers['X-GitHub-Delivery'] = delivery;
+      if (deliveries) {
+        try {
+          return res.status(202).json(await deliveries.accept(payload.after, req.body, headers));
+        } catch {
+          return res.status(503).json({error: 'Cannot persist regional release'});
+        }
+      }
       release(config, payload.after, req.body, headers).then(
         () => console.info('Regional push forwarded', payload.after),
         error => console.error('Regional push failed', payload.after, error.message),

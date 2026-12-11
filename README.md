@@ -1,5 +1,20 @@
 # Deployer
 
+## Regional Naytron profile
+
+The installed regional profile supplies the host build and workspace commands. A
+signed master push returns HTTP 202 after the configured delivery directory
+records the original bytes. The receiver resumes the in-flight delivery on
+startup, checks central health, then forwards the signed body to central. Check
+the central deployment job and the workspace image IDs for the outcome.
+
+For a signed client request the adapter finishes its apply before HTTP 202.
+A pre-mutation capacity refusal returns HTTP 503 with `code: host_capacity`
+and `Retry-After`. Other failures require reconciliation with the host.
+The profile supplies workspace configuration and can use a shared release image.
+The worktree-based scripts below describe the standalone legacy configuration.
+
+
 Automated deployments via secure webhooks. This tiny Node.js service listens for GitHub webhooks (or your own signed HTTP calls) and runs project-specific deployment scripts that build and run Docker containers on your server.
 
 — Keep your server always up-to-date after pushes to the main branch — or trigger a manual deploy from any app.
