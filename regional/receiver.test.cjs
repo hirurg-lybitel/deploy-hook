@@ -36,7 +36,14 @@ for (const privateSocket of [true, false]) {
         res.end('{}');
       });
       const keys = {client: 'test-client', cleanup: 'test-cleanup', push: 'test-push', routes: 'test-routes'};
+      let openRequests = 0;
+      let heldRequests = 0;
       const {publicApp, privateApp} = createHandlers({
+        holdRequest() {
+          heldRequests++;
+          openRequests++;
+          return () => { openRequests--; };
+        },
         privateSocket, keys, centralOrigin, deployCentral: async sha => calls.push(sha),
         legacyTypes: ['crm'], legacyApp: privateSocket ? undefined : (req, res) => res.status(200).json({legacy: true}),
         workspace: {
@@ -54,6 +61,8 @@ for (const privateSocket of [true, false]) {
       const body = JSON.stringify({gitBranch: 'master', env: {domain: 'example'}});
       assert.equal((await post(privateSocket ? publicURL : privateURL, client, body, keys.client)).status, 404);
       assert.equal((await post(workspaceURL, '/webhook?type=client-status', body, keys.push)).status, 401);
+      assert.equal(heldRequests, 2);
+      assert.equal(openRequests, 0);
       const check = await post(workspaceURL, '/webhook?type=client-status', body, keys.client);
       assert.equal(check.status, privateSocket ? 200 : 503);
       if (privateSocket) assert.deepEqual(await check.json(), {outcome: 'absent'});

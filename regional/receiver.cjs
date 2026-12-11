@@ -37,6 +37,14 @@ function createHandlers(config) {
   );
   const publicApp = express();
   const privateApp = express();
+  if (config.holdRequest) {
+    for (const app of [publicApp, privateApp]) {
+      app.use((_req, res, next) => {
+        res.once('close', config.holdRequest());
+        next();
+      });
+    }
+  }
   const workspace = workspaceRouter(config.workspace, config.keys);
   if (config.privateSocket) privateApp.use(workspace);
   else publicApp.use(workspace);
