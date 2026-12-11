@@ -38,13 +38,17 @@ function respond(run) {
 function workspaceRouter(adapter, keys) {
   const router = express.Router();
   const raw = express.raw({type: 'application/json', inflate: false, limit: '16kb'});
-  router.post('/webhook', (req, res, next) => req.query.type === 'client' ? next() : next('route'), raw, respond(async req => {
+  router.post('/webhook', (req, res, next) => ['client', 'client-status'].includes(req.query.type) ? next() : next('route'), raw, respond(async req => {
     if (!signed(req.body, req.get('X-Hub-Signature-256'), keys.client)) return [401, {}];
     const payload = jsonBody(req);
     if (!payload) return [400, {}];
     if (!(adapter.branches || ['master']).includes(payload.gitBranch)) return [200, {ignored: true}];
     if (typeof payload.env?.domain !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(payload.env.domain)) return [400, {}];
     if (payload.gitCommitSha !== undefined && (typeof payload.gitCommitSha !== 'string' || !/^(?!0{40}$)[a-f0-9]{40}$/.test(payload.gitCommitSha))) return [400, {}];
+    if (req.query.type === 'client-status') {
+      if (!adapter.status) return [503, {code: 'unverified'}];
+      return [200, await adapter.status(payload)];
+    }
     const outcome = await adapter.deploy(req.body, payload);
     return [202, {received: true, ...(outcome && typeof outcome === 'object' ? outcome : {})}];
   }));

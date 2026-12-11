@@ -11,6 +11,7 @@ the central deployment job and the workspace image IDs for the outcome.
 For a signed client request the adapter finishes its apply before HTTP 202.
 A pre-mutation capacity refusal returns HTTP 503 with `code: host_capacity`
 and `Retry-After`. Other failures require reconciliation with the host.
+An adapter with reconciliation support accepts a signed POST to `/webhook?type=client-status` with the original allocation identity. It returns HTTP 200 and a host observation. A missing adapter returns HTTP 503. The status route never dispatches a deploy.
 The profile supplies workspace configuration and can use a shared release image.
 The worktree-based scripts below describe the standalone legacy configuration.
 

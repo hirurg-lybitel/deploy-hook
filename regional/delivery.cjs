@@ -55,9 +55,16 @@ function deliveryWorker(directory, release, isCurrentMaster) {
       console.error('Cannot record regional delivery outcome', error.message);
     } finally { working = false; }
   }
+  let admission = Promise.resolve();
   const worker = {
     configure(next, check) { release = next; isCurrentMaster = check; },
-    async accept(sha, raw, headers) {
+    accept(sha, raw, headers) {
+      const accepted = admission.then(() => admit(sha, raw, headers));
+      admission = accepted.catch(() => {});
+      return accepted;
+    },
+  };
+  async function admit(sha, raw, headers) {
       if (state.pending && state.pending.sha !== sha) {
         if (!await isCurrentMaster(sha)) return {received: true, superseded: true};
       }
@@ -66,8 +73,7 @@ function deliveryWorker(directory, release, isCurrentMaster) {
       }
       setImmediate(drain);
       return {received: true};
-    },
-  };
+  }
   workers.set(directory, worker);
   setImmediate(drain);
   return worker;

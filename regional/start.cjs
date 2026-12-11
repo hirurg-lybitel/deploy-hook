@@ -21,11 +21,20 @@ async function start(profilePath) {
   const profile = require(profilePath);
   let version;
   let handlers;
+  let releaseCurrent = () => {};
   function current() {
     const directory = fs.realpathSync(profile.current);
     if (version !== directory) {
-      const {receiverPath, config} = profile.load(directory);
-      handlers = require(receiverPath).createHandlers(config);
+      const releaseNext = profile.hold?.(directory) ?? (() => {});
+      try {
+        const {receiverPath, config} = profile.load(directory);
+        handlers = require(receiverPath).createHandlers(config);
+      } catch (error) {
+        releaseNext();
+        throw error;
+      }
+      releaseCurrent();
+      releaseCurrent = releaseNext;
       version = directory;
     }
     return handlers;
@@ -33,7 +42,12 @@ async function start(profilePath) {
   current();
   function listener(field) {
     return http.createServer((req, res) => {
-      try { current()[field](req, res); }
+      try {
+        const handler = current()[field];
+        const done = profile.hold?.(version);
+        if (done) res.once('close', done);
+        handler(req, res);
+      }
       catch { res.writeHead(503); res.end(); }
     });
   }
