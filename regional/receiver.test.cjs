@@ -23,35 +23,39 @@ function post(base, route, body, key, headers = {}) {
   }, body});
 }
 
-test('superseded deployment makes no health or workspace callback', {timeout: 5000}, async t => {
+test('superseded deployment makes no health or workspace callback', {timeout: 5000}, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'receiver-skip-'));
   const servers = [];
-  t.after(() => {
-    servers.forEach(server => { server.closeAllConnections(); server.close(); });
+  try {
+    const calls = [];
+    const centralOrigin = await serve(servers, (req, res) => { calls.push(req.url); res.end('{}'); });
+    const keys = {push: 'test-push', client: 'test-client'};
+    const sha = '1'.repeat(40);
+    let done;
+    const recorded = new Promise(resolve => { done = resolve; });
+    const {publicApp} = createHandlers({
+      deliveryDirectory: dir, centralOrigin, keys, workspace: {branches: ['master']},
+      deployCentral: async () => { throw Object.assign(Error('new head'), {code: 'superseded'}); },
+      recordDelivery: done,
+    });
+    const url = await serve(servers, publicApp);
+    const response = await post(url, '/webhook?type=naytron', JSON.stringify({ref: 'refs/heads/master', after: sha}),
+      keys.push, {'X-GitHub-Event': 'push'});
+    assert.equal(response.status, 202);
+    const event = await recorded;
+    assert.equal(event.outcome, 'superseded');
+    assert.equal(event.sha, sha);
+    assert.ok(event.receivedAt <= event.startedAt);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(calls, []);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'release.json'))).superseded, sha);
+  } finally {
+    for (const server of servers) {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
     fs.rmSync(dir, {recursive: true, force: true});
-  });
-  const calls = [];
-  const centralOrigin = await serve(servers, (req, res) => { calls.push(req.url); res.end('{}'); });
-  const keys = {push: 'test-push', client: 'test-client'};
-  const sha = '1'.repeat(40);
-  let done;
-  const recorded = new Promise(resolve => { done = resolve; });
-  const {publicApp} = createHandlers({
-    deliveryDirectory: dir, centralOrigin, keys, workspace: {branches: ['master']},
-    deployCentral: async () => { throw Object.assign(Error('new head'), {code: 'superseded'}); },
-    recordDelivery: done,
-  });
-  const url = await serve(servers, publicApp);
-  const response = await post(url, '/webhook?type=naytron', JSON.stringify({ref: 'refs/heads/master', after: sha}),
-    keys.push, {'X-GitHub-Event': 'push'});
-  assert.equal(response.status, 202);
-  const event = await recorded;
-  assert.equal(event.outcome, 'superseded');
-  assert.equal(event.sha, sha);
-  assert.ok(event.receivedAt <= event.startedAt);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(calls, []);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'release.json'))).superseded, sha);
+  }
 });
 
 for (const privateSocket of [true, false]) {
