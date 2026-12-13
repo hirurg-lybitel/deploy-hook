@@ -19,8 +19,8 @@ async function retry(url, options, attempts, wait) {
   }
 }
 
-async function release(config, sha, raw, headers) {
-  await config.deployCentral(sha);
+async function release(config, sha, raw, headers, receivedAt) {
+  await config.deployCentral(sha, receivedAt);
   const health = await retry(new URL('/api/health', config.centralOrigin), {method: 'GET'}, 30, 5000);
   if (!health.ok) throw new Error('Regional central health check failed');
   await health.body?.cancel();
@@ -33,7 +33,7 @@ async function release(config, sha, raw, headers) {
 
 function createHandlers(config) {
   const deliveries = config.deliveryDirectory && require('./delivery.cjs').deliveryWorker(
-    config.deliveryDirectory, (...args) => release(config, ...args), config.isCurrentMaster,
+    config.deliveryDirectory, (...args) => release(config, ...args), config.isCurrentMaster, config.recordDelivery,
   );
   const publicApp = express();
   const privateApp = express();

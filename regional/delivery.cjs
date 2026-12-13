@@ -8,10 +8,10 @@ const {randomUUID} = require('node:crypto');
 const key = Symbol.for('naytron.regionalDeliveryWorkers');
 const workers = globalThis[key] ??= new Map();
 
-function deliveryWorker(directory, release, isCurrentMaster) {
+function deliveryWorker(directory, release, isCurrentMaster, recordDelivery) {
   const running = workers.get(directory);
   if (running) {
-    running.configure(release, isCurrentMaster);
+    running.configure(release, isCurrentMaster, recordDelivery);
     return running;
   }
   fs.mkdirSync(directory, {recursive: true, mode: 0o700});
@@ -34,6 +34,10 @@ function deliveryWorker(directory, release, isCurrentMaster) {
       state = next;
     } finally { fs.rmSync(tmp, {force: true}); }
   }
+  async function record({sha, receivedAt}, outcome, startedAt, stage = 'delivery') {
+    try { await recordDelivery?.({sha, receivedAt, outcome, startedAt, stage}); }
+    catch { console.error('Cannot record regional delivery timing', sha); }
+  }
   async function drain() {
     if (working) return;
     working = true;
@@ -41,15 +45,19 @@ function deliveryWorker(directory, release, isCurrentMaster) {
       while (state.active || state.pending) {
         if (!state.active) save({...state, active: state.pending, pending: null});
         const job = state.active;
+        const startedAt = Date.now();
+        let outcome = 'completed';
         try {
-          await release(job.sha, Buffer.from(job.raw, 'base64'), job.headers);
+          await release(job.sha, Buffer.from(job.raw, 'base64'), job.headers, job.receivedAt);
         } catch (error) {
-          console.error('Regional push failed', job.sha, error.message);
-          save({...state, active: null, failed: job.sha});
-          continue;
+          outcome = error.code === 'superseded' ? 'superseded' : 'failed';
+          if (outcome === 'failed') console.error('Regional push failed', job.sha, error.message);
         }
-        save({...state, active: null, completed: job.sha, failed: null});
-        console.info('Regional push forwarded', job.sha);
+        const next = {...state, active: null, [outcome]: job.sha};
+        if (outcome === 'completed' && state.failed === job.sha) next.failed = null;
+        save(next);
+        if (outcome !== 'failed') console.info('Regional push', outcome, job.sha);
+        await record(job, outcome, startedAt);
       }
     } catch (error) {
       console.error('Cannot record regional delivery outcome', error.message);
@@ -57,22 +65,28 @@ function deliveryWorker(directory, release, isCurrentMaster) {
   }
   let admission = Promise.resolve();
   const worker = {
-    configure(next, check) { release = next; isCurrentMaster = check; },
+    configure(next, check, report) { release = next; isCurrentMaster = check; recordDelivery = report; },
     accept(sha, raw, headers) {
-      const accepted = admission.then(() => admit(sha, raw, headers));
+      const receivedAt = Date.now();
+      const accepted = admission.then(() => admit(sha, raw, headers, receivedAt));
       admission = accepted.catch(() => {});
       return accepted;
     },
   };
-  async function admit(sha, raw, headers) {
-      if (state.pending && state.pending.sha !== sha) {
-        if (!await isCurrentMaster(sha)) return {received: true, superseded: true};
-      }
-      if (![state.active?.sha, state.pending?.sha, state.completed].includes(sha)) {
-        save({...state, pending: {sha, raw: raw.toString('base64'), headers}});
-      }
-      setImmediate(drain);
-      return {received: true};
+  async function admit(sha, raw, headers, receivedAt) {
+    if (state.pending && state.pending.sha !== sha && !await isCurrentMaster(sha)) {
+      save({...state, superseded: sha});
+      await record({sha, receivedAt}, 'superseded', Date.now(), 'queue');
+      return {received: true, superseded: true};
+    }
+    if (![state.active?.sha, state.pending?.sha, state.completed].includes(sha)) {
+      const displaced = state.pending;
+      save({...state, ...(displaced && {superseded: displaced.sha}),
+        pending: {sha, raw: raw.toString('base64'), headers, receivedAt}});
+      if (displaced) await record(displaced, 'superseded', Date.now(), 'queue');
+    }
+    setImmediate(drain);
+    return {received: true};
   }
   workers.set(directory, worker);
   setImmediate(drain);
