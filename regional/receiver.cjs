@@ -2,6 +2,7 @@
 
 // Regional GitHub receiver based on Naytron deploy-hook 372e2e3 (see LICENSE).
 const express = require('express');
+const {createHmac} = require('node:crypto');
 const {setTimeout: delay} = require('node:timers/promises');
 const {workspaceRouter, signed} = require('./workspaces.cjs');
 
@@ -19,13 +20,27 @@ async function retry(url, options, attempts, wait) {
   }
 }
 
-async function release(config, sha, raw, headers, receivedAt) {
-  await config.deployCentral(sha, receivedAt);
+// Keep GitHub's signed bytes untouched. Only the local release can supply measurements.
+function timingHeaders(secret, sha, receivedAt, startedAt, metrics) {
+  if (!Number.isSafeInteger(receivedAt) || receivedAt <= 0 || receivedAt > startedAt) return {};
+  const timing = {webhookReceivedAt: receivedAt, queueMs: startedAt - receivedAt};
+  for (const key of ['prepareMs', 'buildMs', 'exportMs', 'promotionMs', 'readyMs', 'imageBytes']) {
+    if (Number.isSafeInteger(metrics?.[key]) && metrics[key] >= 0) timing[key] = metrics[key];
+  }
+  if (metrics?.imageReused === true) timing.imageReused = true;
+  const encoded = Buffer.from(JSON.stringify(timing)).toString('base64url');
+  const signature = createHmac('sha256', secret)
+    .update('naytron-deployment-timing-v1\n' + sha + '\n' + encoded).digest('hex');
+  return {'X-Naytron-Deployment-Timing': encoded, 'X-Naytron-Deployment-Timing-Signature': 'sha256=' + signature};
+}
+
+async function release(config, sha, raw, headers, receivedAt, startedAt = Date.now()) {
+  const metrics = await config.deployCentral(sha, receivedAt);
   const health = await retry(new URL('/api/health', config.centralOrigin), {method: 'GET'}, 30, 5000);
   if (!health.ok) throw new Error('Regional central health check failed');
   await health.body?.cancel();
   const callback = await retry(new URL('/api/deploy/webhook', config.centralOrigin), {
-    method: 'POST', headers, body: raw,
+    method: 'POST', headers: {...headers, ...timingHeaders(config.keys.push, sha, receivedAt, startedAt, metrics)}, body: raw,
   }, 3, 1000);
   if (!callback.ok) throw new Error('Regional workspace update callback failed');
   await callback.body?.cancel();
@@ -76,7 +91,7 @@ function createHandlers(config) {
           return res.status(503).json({error: 'Cannot persist regional release'});
         }
       }
-      release(config, payload.after, req.body, headers).then(
+      release(config, payload.after, req.body, headers, Date.now()).then(
         () => console.info('Regional push forwarded', payload.after),
         error => console.error('Regional push failed', payload.after, error.message),
       );

@@ -23,6 +23,59 @@ function post(base, route, body, key, headers = {}) {
   }, body});
 }
 
+test('signed regional timing survives callback retries without modifying the push', {timeout: 10000}, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'receiver-time-'));
+  const servers = [];
+  try {
+    const callbacks = [];
+    const centralOrigin = await serve(servers, async (req, res) => {
+      if (req.url === '/api/health') return res.end('ok');
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      callbacks.push({headers: req.headers, body: Buffer.concat(chunks).toString()});
+      res.writeHead(callbacks.length === 1 ? 503 : 200).end('{}');
+    });
+    const keys = {push: 'test-push', client: 'test-client'};
+    const sha = 'a'.repeat(40);
+    const body = JSON.stringify({ref: 'refs/heads/master', after: sha}, null, 2);
+    let done;
+    const recorded = new Promise(resolve => { done = resolve; });
+    const {publicApp} = createHandlers({
+      deliveryDirectory: dir, centralOrigin, keys, workspace: {branches: ['master']},
+      deployCentral: async () => ({prepareMs: 0, buildMs: 10, exportMs: -1, imageBytes: 123,
+        readyMs: 15, promotionMs: 5, debug: 'private', queueMs: 9999}),
+      recordDelivery: done,
+    });
+    const url = await serve(servers, publicApp);
+    const response = await post(url, '/webhook?type=naytron', body, keys.push, {
+      'X-GitHub-Event': 'push', 'X-Naytron-Deployment-Timing': 'spoofed',
+      'X-Naytron-Deployment-Timing-Signature': 'spoofed',
+    });
+    assert.equal(response.status, 202);
+    const event = await recorded;
+    assert.equal(event.outcome, 'completed');
+    assert.equal(callbacks.length, 2);
+    const sign = data => 'sha256=' + createHmac('sha256', keys.push).update(data).digest('hex');
+    for (const callback of callbacks) {
+      assert.equal(callback.body, body);
+      assert.equal(callback.headers['x-hub-signature-256'], sign(body));
+      const encoded = callback.headers['x-naytron-deployment-timing'];
+      assert.equal(callback.headers['x-naytron-deployment-timing-signature'],
+        sign('naytron-deployment-timing-v1\n' + sha + '\n' + encoded));
+      assert.deepEqual(JSON.parse(Buffer.from(encoded, 'base64url')), {
+        webhookReceivedAt: event.receivedAt, queueMs: event.startedAt - event.receivedAt,
+        prepareMs: 0, buildMs: 10, promotionMs: 5, readyMs: 15, imageBytes: 123,
+      });
+    }
+  } finally {
+    for (const server of servers) {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('superseded deployment makes no health or workspace callback', {timeout: 5000}, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'receiver-skip-'));
   const servers = [];

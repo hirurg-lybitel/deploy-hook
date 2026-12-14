@@ -48,7 +48,7 @@ function deliveryWorker(directory, release, isCurrentMaster, recordDelivery) {
         const startedAt = Date.now();
         let outcome = 'completed';
         try {
-          await release(job.sha, Buffer.from(job.raw, 'base64'), job.headers, job.receivedAt);
+          await release(job.sha, Buffer.from(job.raw, 'base64'), job.headers, job.receivedAt, startedAt);
         } catch (error) {
           outcome = error.code === 'superseded' ? 'superseded' : 'failed';
           if (outcome === 'failed') console.error('Regional push failed', job.sha, error.message);
