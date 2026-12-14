@@ -23,6 +23,48 @@ function post(base, route, body, key, headers = {}) {
   }, body});
 }
 
+test('a queued build checks only the last promoted SHA with a signed read-only request', {timeout: 8000}, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'receiver-priority-'));
+  const servers = [];
+  try {
+    const calls = [];
+    const centralOrigin = await serve(servers, async (req, res) => {
+      if (req.url === '/api/health') return res.end('ok');
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      calls.push({body: Buffer.concat(chunks).toString(), headers: req.headers});
+      res.end('{"active":false}');
+    });
+    const keys = {push: 'test-push', client: 'test-client'};
+    const sha = 'a'.repeat(40), after = 'b'.repeat(40);
+    fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({completed: sha, priorityUntil: Date.now() + 180_000}));
+    let done;
+    const recorded = new Promise(resolve => { done = resolve; });
+    const {publicApp} = createHandlers({
+      deliveryDirectory: dir, centralOrigin, keys, workspace: {branches: ['master']},
+      deployCentral: async rev => { calls.push(rev); }, recordDelivery: done, clientPriorityMs: 180_000,
+    });
+    const url = await serve(servers, publicApp);
+    const body = JSON.stringify({ref: 'refs/heads/master', after});
+    const response = await post(url, '/webhook?type=naytron', body, keys.push, {'X-GitHub-Event': 'push'});
+    assert.equal(response.status, 202);
+    assert.equal((await recorded).outcome, 'completed');
+    assert.equal(calls.length, 3);
+    assert.deepEqual(JSON.parse(calls[0].body), {rolloutStatus: sha, ref: 'refs/heads/master'});
+    assert.equal(calls[0].headers['x-github-event'], 'naytron-rollout-status');
+    assert.equal(calls[0].headers['x-hub-signature-256'],
+      'sha256=' + createHmac('sha256', keys.push).update(calls[0].body).digest('hex'));
+    assert.equal(calls[1], after);
+    assert.equal(calls[2].body, body);
+  } finally {
+    for (const server of servers) {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+    fs.rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('signed regional timing survives callback retries without modifying the push', {timeout: 10000}, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'receiver-time-'));
   const servers = [];

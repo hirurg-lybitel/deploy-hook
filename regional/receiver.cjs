@@ -46,9 +46,27 @@ async function release(config, sha, raw, headers, receivedAt, startedAt = Date.n
   await callback.body?.cancel();
 }
 
+async function rolloutActive(config, sha, remainingMs) {
+  const body = JSON.stringify({rolloutStatus: sha, ref: 'refs/heads/master'});
+  const signature = createHmac('sha256', config.keys.push).update(body).digest('hex');
+  const response = await fetch(new URL('/api/deploy/webhook', config.centralOrigin), {
+    method: 'POST', body, redirect: 'error',
+    headers: {'Content-Type': 'application/json', 'X-GitHub-Event': 'naytron-rollout-status',
+      'X-Hub-Signature-256': 'sha256=' + signature},
+    signal: AbortSignal.timeout(Math.max(1, Math.min(3000, remainingMs))),
+  });
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw Error('Regional rollout query failed');
+  }
+  return (await response.json()).active === true;
+}
+
 function createHandlers(config) {
   const deliveries = config.deliveryDirectory && require('./delivery.cjs').deliveryWorker(
     config.deliveryDirectory, (...args) => release(config, ...args), config.isCurrentMaster, config.recordDelivery,
+    {coalesceMs: config.coalesceMs, clientPriorityMs: config.clientPriorityMs,
+      rolloutActive: (sha, remainingMs) => rolloutActive(config, sha, remainingMs)},
   );
   const publicApp = express();
   const privateApp = express();

@@ -7,6 +7,94 @@ const path = require('node:path');
 const {setImmediate: tick} = require('node:timers/promises');
 const {deliveryWorker} = require('./delivery.cjs');
 
+test('a burst shares the first deadline and replacements during client priority stay pending', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-priority-'));
+  try {
+    let now = 1000;
+    const calls = [], probes = [], waits = [];
+    const [a,b,c,d,e,f,g] = 'abcdef1'.split('').map(v => v.repeat(40));
+    const worker = deliveryWorker(dir, async (sha, _raw, _headers, receivedAt, startedAt) => {
+      calls.push([sha, receivedAt, startedAt]);
+      if (sha === e) {
+        await send(f);
+        now += 60_000;
+      }
+    }, async () => true, undefined, {
+      coalesceMs: 30_000, clientPriorityMs: 180_000, now: () => now,
+      sleep: async ms => {
+        waits.push(ms);
+        if (waits.length === 1) {
+          now += 20_000;
+          for (const sha of [b,c,d,e]) await send(sha);
+          now += ms - 20_000;
+        } else now += ms;
+      },
+      rolloutActive: async (sha, remaining) => {
+        probes.push([sha, remaining]);
+        if (probes.length === 1) { await send(g); return true; }
+        return false;
+      },
+    });
+    const send = sha => worker.accept(sha, Buffer.from(sha), {});
+    await send(a);
+    await tick();
+    assert.deepEqual(waits, [30_000, 3000]);
+    assert.deepEqual(probes, [[e, 180_000], [e, 177_000]]);
+    assert.deepEqual(calls, [[e, 21_000, 31_000], [g, 91_000, 94_000]]);
+    const state = JSON.parse(fs.readFileSync(path.join(dir, 'release.json')));
+    assert.equal(state.completed, g);
+    assert.equal(state.priorityUntil, 274_000);
+    assert.equal(state.superseded, f);
+  } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+});
+
+test('restart honors the remaining windows, caps a stuck rollout and tolerates an unavailable central', async () => {
+  for (const available of [true, false]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-window-'));
+    try {
+      const completed = 'a'.repeat(40), sha = 'b'.repeat(40);
+      fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({
+        completed, priorityUntil: 37_000, pending: {sha, raw: '', headers: {}, receivedAt: 2000, notBefore: 32_000},
+      }));
+      let now = 28_000;
+      const calls = [], waits = [];
+      deliveryWorker(dir, async rev => calls.push([rev, now]), async () => true, undefined, {
+        now: () => now, sleep: async ms => { waits.push(ms); now += ms; },
+        rolloutActive: async () => {
+          if (!available) throw Error('offline');
+          return true;
+        },
+      });
+      await tick();
+      assert.deepEqual(waits, available ? [4000, 3000, 2000] : [4000]);
+      assert.deepEqual(calls, [[sha, available ? 37_000 : 32_000]]);
+    } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+  }
+});
+
+test('a failed or replaced build does not delay a pending SHA that already waited', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-overlap-'));
+  try {
+    const active = {sha: 'a'.repeat(40), raw: '', headers: {}, receivedAt: 1000, notBefore: 31_000};
+    const pending = {...active, sha: 'b'.repeat(40)};
+    fs.writeFileSync(path.join(dir, 'release.json'), JSON.stringify({active, pending}));
+    let now = 5000;
+    const events = [];
+    deliveryWorker(dir, async sha => {
+      events.push([sha, now]);
+      if (sha === active.sha) {
+        now += 60_000;
+        throw Object.assign(Error('replaced'), {code: 'superseded'});
+      }
+    }, async () => true, undefined, {
+      now: () => now, sleep: async ms => events.push(['sleep', ms]),
+      coalesceMs: 30_000, clientPriorityMs: 180_000, rolloutActive: async () => { events.push('probe'); return false; },
+    });
+    await tick();
+    assert.deepEqual(events, [[active.sha, 5000], [pending.sha, 65_000]]);
+  } finally { fs.rmSync(dir, {recursive: true, force: true}); }
+});
+
 test('a burst builds first and last, preserving the previous result on supersession', {timeout: 5000}, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-burst-'));
   try {
